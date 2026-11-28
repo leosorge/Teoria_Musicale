@@ -174,7 +174,58 @@ if st.button("Genera audio", type="primary", disabled=not blocchi):
     if 4 in blocchi:
         st.write(" \u2192 ".join(nomi[(radice + grado) % 12] + (" minore" if terza == 3 else "")
                             for grado, terza, _ in giro))
-    for titolo, traccia in lettori:
-        st.write(titolo)
-        st.audio(wav(traccia), format="audio/wav")
+    from base64 import b64encode
+    from html import escape
+    import streamlit.components.v1 as components
 
+    colori = ("#39e75f", "#f1c40f", "#39e75f", "#f1c40f", "#3498db")
+    led = "".join(
+        f'<span style="--colore:{colori[blocco]}"></span>'
+        for blocco in blocchi
+        for _ in range(4 if blocco == 4 else 3)
+    )
+    schede = []
+    for titolo, traccia in lettori:
+        sorgente = b64encode(wav(traccia)).decode("ascii")
+        schede.append(
+            f'<section><strong>{escape(titolo)}</strong>'
+            f'<audio controls preload="metadata" aria-label="{escape(titolo)}" '
+            f'src="data:audio/wav;base64,{sorgente}"></audio>'
+            f'<div class="led" aria-hidden="true">{led}</div></section>'
+        )
+    components.html(
+        """
+        <style>
+          body { margin: 0; font: 15px system-ui, sans-serif; color: #f3f4f6; }
+          section { margin-bottom: 8px; padding: 10px 12px; border-radius: 8px;
+                    background: #24262c; }
+          strong { display: block; line-height: 20px; }
+          audio { display: block; width: 100%; height: 44px; margin: 4px 0 6px; }
+          .led { display: flex; gap: 4px; }
+          .led span { flex: 1; height: 12px; border-radius: 2px; background: #494c54; }
+          .led .acceso { background: var(--colore); }
+        </style>
+        """
+        + "".join(schede)
+        + """
+        <script>
+          const lettori = [...document.querySelectorAll('audio')];
+          for (const audio of lettori) {
+            const led = audio.parentElement.querySelectorAll('.led span');
+            function aggiorna() {
+              led.forEach((segmento, indice) => {
+                segmento.classList.toggle('acceso', !audio.ended && indice < audio.currentTime);
+              });
+            }
+            audio.addEventListener('play', () => {
+              lettori.forEach(altro => { if (altro !== audio) altro.pause(); });
+              aggiorna();
+            });
+            for (const evento of ['timeupdate', 'seeked', 'pause', 'ended']) {
+              audio.addEventListener(evento, aggiorna);
+            }
+          }
+        </script>
+        """,
+        height=114 * len(lettori),
+    )
