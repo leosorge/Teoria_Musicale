@@ -92,15 +92,29 @@ def campiona_nota(midi, durata, strumento):
     return banco_campioni().nota(midi, durata, strumento)
 
 
-def aggiungi(traccia, n, inizio, durata, volume, strumento, ottava=0):
+def sostieni_campione(campione):
+    # Compensa il decadimento senza riavviare il campione o alterarne l'attacco.
+    finestra = fs // 10
+    inviluppo = np.sqrt(np.mean(campione.reshape(-1, finestra) ** 2, axis=1))
+    soglia = .32 * np.max(inviluppo[:4])
+    guadagno = np.maximum(1, soglia / np.maximum(inviluppo, 1e-7))
+    guadagno[:2] = 1
+    centri = (np.arange(len(guadagno)) + .5) * finestra
+    return campione * np.interp(np.arange(len(campione)), centri, guadagno)
+
+
+def aggiungi(traccia, n, inizio, durata, volume, strumento, ottava=0, sostieni=False):
     campione = campiona_nota(60 + n % 12 + ottava, durata, strumento)
+    if sostieni:
+        campione = sostieni_campione(campione)
     offset = inizio * battito
     traccia[offset:offset + len(campione)] += volume * campione
 
 
 def accordo(traccia, radice, terza, inizio, strumento, durata=3):
     for intervallo in (0, terza, 7):
-        aggiungi(traccia, radice + intervallo, inizio, durata, .16, strumento)
+        aggiungi(traccia, radice + intervallo, inizio, durata, .16, strumento,
+                 sostieni=durata == 3)
 
 
 def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melodia, opzioni, strumenti_voci, battiti_blocco=3):
