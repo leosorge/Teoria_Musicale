@@ -13,31 +13,49 @@ battito = round(fs * 1.0)  # Ogni battito dura esattamente 1.0 secondo
 giro = [(0, 4, (4, 4, 7)), (7, 4, (2, 7, 2)),
         (9, 3, (0, 4, 0)), (5, 4, (9, 5, 0))]
 
-def aggiungi(traccia, n, inizio, durata, volume, seconda=False, ottava=0):
+def aggiungi(traccia, n, inizio, durata, volume, strumento, ottava=0):
     hz = 440 * 2 ** ((60 + n % 12 + ottava - 69) / 12)
     t = np.arange(durata * battito) / fs
     fase = 2 * np.pi * hz * t
-    # Inviluppo con attacco rapido e rilascio proporzionato alla reale durata per evitare decadimenti anticipati
-    inviluppo = np.clip(t / .015, 0, 1) * np.clip((t[-1] - t) / .15, 0, 1)
+    residuo = t[-1] - t
+
+    if strumento == "Pianoforte":
+        onda = (np.sin(fase) + .23 * np.sin(fase * 1.002)
+                + .34 * np.sin(2.003 * fase) * np.exp(-2.8 * t)
+                + .17 * np.sin(3.009 * fase) * np.exp(-5 * t))
+        inviluppo = np.clip(t / .008, 0, 1) * np.exp(-1.25 * t)
+    elif strumento == "Chitarra":
+        onda = (np.sin(fase) + .52 * np.sin(2 * fase) * np.exp(-2.2 * t)
+                + .24 * np.sin(3 * fase) * np.exp(-4 * t)
+                + .18 * np.sin(5 * fase) * np.exp(-8 * t))
+        inviluppo = np.clip(t / .004, 0, 1) * np.exp(-2.15 * t)
+    else:
+        fase += .43 * np.sin(2 * np.pi * 5.2 * t) * np.clip((t - .12) / .3, 0, 1)
+        onda = (np.sin(fase) + .57 * np.sin(2 * fase) + .29 * np.sin(3 * fase)
+                + .16 * np.sin(4 * fase) + .10 * np.sin(5 * fase)) / 1.45
+        inviluppo = np.clip(t / .065, 0, 1) * (.88 + .12 * np.sin(2 * np.pi * 2 * t))
+
+    inviluppo *= np.clip(residuo / .12, 0, 1)
     offset = inizio * battito
-    traccia[offset:offset + len(t)] += volume * inviluppo * (
-        np.sin(fase) + (0.65 * np.sin(3 * fase) if seconda else .25 * np.sin(2 * fase)))
+    traccia[offset:offset + len(t)] += volume * inviluppo * onda
 
-def accordo(traccia, radice, terza, inizio, durata=3):
+
+def accordo(traccia, radice, terza, inizio, strumento, durata=3):
     for intervallo in (0, terza, 7):
-        aggiungi(traccia, radice + intervallo, inizio, durata, .16)
+        aggiungi(traccia, radice + intervallo, inizio, durata, .16, strumento)
 
-def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melodia, opzioni, battiti_blocco=3):
+def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melodia, opzioni, strumenti_voci, battiti_blocco=3):
     numero_voci, ingresso_prima, ottava_prima, ingresso_seconda, battiti_seconda, movimento, ottava_seconda = opzioni
+    strumento_prima, strumento_seconda = strumenti_voci
     note_prima = [(radice + n) % 12 for n in melodia]
     prima_attiva = numero_voci >= 1 and blocco >= ingresso_prima
     if prima_attiva:
         if battiti_blocco == 1:
             # Nel giro di accordi, la melodia ha 1 sola nota per accordo (anzich\u00e9 3)
-            aggiungi(prima_voce, note_prima[0], inizio, 1, .36, ottava=ottava_prima)
+            aggiungi(prima_voce, note_prima[0], inizio, 1, .36, strumento_prima, ottava=ottava_prima)
         else:
             for posizione, n in enumerate(note_prima):
-                aggiungi(prima_voce, n, inizio + posizione, 1, .36, ottava=ottava_prima)
+                aggiungi(prima_voce, n, inizio + posizione, 1, .36, strumento_prima, ottava=ottava_prima)
 
     if numero_voci != 2 or blocco < ingresso_seconda:
         return
@@ -46,7 +64,7 @@ def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melod
     if movimento == 'Contrappunto':
         if battiti_blocco == 1:
             nota_scelta = min(note_accordo, key=lambda n: abs(n - note_prima[0]))
-            aggiungi(seconda_voce, nota_scelta, inizio, 1, .34, seconda=True, ottava=ottava_seconda)
+            aggiungi(seconda_voce, nota_scelta, inizio, 1, .34, strumento_seconda, ottava=ottava_seconda)
         else:
             nota_lunga = min(
                 note_accordo,
@@ -63,20 +81,20 @@ def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melod
             )
             if battiti_seconda == 'Tutti':
                 aggiungi(seconda_voce, nota_lunga, inizio, 2, .34,
-                         seconda=True, ottava=ottava_seconda)
+                         strumento_seconda, ottava=ottava_seconda)
             aggiungi(seconda_voce, nota_finale, inizio + 2, 1, .34,
-                     seconda=True, ottava=ottava_seconda)
+                     strumento_seconda, ottava=ottava_seconda)
     elif movimento == 'Tiene la nota':
         if battiti_blocco == 1:
             nota_tenuta = note_accordo[0]
-            aggiungi(seconda_voce, nota_tenuta, inizio, 1, .34, seconda=True, ottava=ottava_seconda)
+            aggiungi(seconda_voce, nota_tenuta, inizio, 1, .34, strumento_seconda, ottava=ottava_seconda)
         else:
             nota_tenuta = min(
                 note_accordo,
                 key=lambda n: sum(n == note_prima[i] for i in posizioni),
             )
             aggiungi(seconda_voce, nota_tenuta, inizio + posizioni[0],
-                     len(posizioni), .34, seconda=True, ottava=ottava_seconda)
+                     len(posizioni), .34, strumento_seconda, ottava=ottava_seconda)
     else:
         for posizione in posizioni:
             nota_corrente = note_prima[posizione] if battiti_blocco > 1 else note_prima[0]
@@ -85,10 +103,11 @@ def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melod
                 key=lambda n: abs(n - nota_corrente),
             )
             aggiungi(seconda_voce, alternativa, inizio + posizione, 1,
-                     .34, seconda=True, ottava=ottava_seconda)
+                     .34, strumento_seconda, ottava=ottava_seconda)
 
-def genera_audio(radice, blocchi, opzioni):
+def genera_audio(radice, blocchi, opzioni, strumenti_tracce):
     numero_voci = opzioni[0]
+    strumento_accompagnamento, *strumenti_voci = strumenti_tracce
     # Calcolo dei secondi totali della traccia audio
     # Blocchi 0, 1, 2, 3 durano 3 secondi ciascuno. Il blocco 4 (giro) dura 4 secondi.
     secondi_totali = sum(4 if idx == 4 else 3 for idx in blocchi)
@@ -104,19 +123,19 @@ def genera_audio(radice, blocchi, opzioni):
             for grado, terza, melodia in giro:
                 radice_accordo = radice + grado
                 # Ogni accordo nel giro dura esattamente 1 secondo (1 battito)
-                accordo(traccia, radice_accordo, terza, inizio, durata=1)
+                accordo(traccia, radice_accordo, terza, inizio, strumento_accompagnamento, durata=1)
                 aggiungi_voci(prima_voce, seconda_voce, i, inizio, radice_accordo,
-                              terza, [(n - grado) % 12 for n in melodia], opzioni, battiti_blocco=1)
+                              terza, [(n - grado) % 12 for n in melodia], opzioni, strumenti_voci, battiti_blocco=1)
                 inizio += 1
 
             continue
         terza = 4 if i < 2 else 3
         if i in (0, 2):
-            accordo(traccia, radice, terza, inizio, durata=3)
+            accordo(traccia, radice, terza, inizio, strumento_accompagnamento, durata=3)
         else:
             for posizione, intervallo in enumerate((0, 7, terza)):
-                aggiungi(traccia, radice + intervallo, inizio + posizione, 1, .30)
-        aggiungi_voci(prima_voce, seconda_voce, i, inizio, radice, terza, (terza, terza, 7), opzioni, battiti_blocco=3)
+                aggiungi(traccia, radice + intervallo, inizio + posizione, 1, .30, strumento_accompagnamento)
+        aggiungi_voci(prima_voce, seconda_voce, i, inizio, radice, terza, (terza, terza, 7), opzioni, strumenti_voci, battiti_blocco=3)
         inizio += 3
     lettori = [('Accompagnamento', traccia)]
     if numero_voci >= 1:
@@ -148,6 +167,8 @@ def wav(segmento):
 st.set_page_config(page_title="Teoria musicale", page_icon="\U0001f3b5")
 st.title("Teoria musicale")
 st.subheader("Accompagnamento")
+strumenti = ("Pianoforte", "Chitarra", "Sax")
+strumento_accompagnamento = st.selectbox("Strumento accompagnamento", strumenti)
 radice = st.radio("Nota di partenza", (0, 2, 4, 5, 7, 9, 11),
                   format_func=nomi.__getitem__, horizontal=True)
 blocchi = [i for i, titolo in enumerate(etichette) if st.checkbox(titolo, value=True)]
@@ -158,18 +179,24 @@ ottave = {"Superiore": 12, "Centrale": 0, "Inferiore": -12}
 ingresso_prima = ingresso_seconda = 0
 ottava_prima, ottava_seconda = 0, 12
 battiti_seconda, movimento = "Tutti", "Insieme alla prima"
+strumento_prima, strumento_seconda = strumenti[1:]
 if blocchi and numero_voci:
+    strumento_prima = st.selectbox("Strumento prima voce", strumenti, index=1)
     ingresso_prima = st.selectbox("Entra da (prima voce)", blocchi,
                                   index=len(blocchi)-1, format_func=etichette.__getitem__)
     ottava_prima = ottave[st.radio("Ottava prima voce", tuple(ottave), index=1, horizontal=True)]
 if blocchi and numero_voci == 2:
+    strumento_seconda = st.selectbox("Strumento seconda voce", strumenti, index=2)
     ingresso_seconda = st.selectbox("Entra da (seconda voce)", blocchi,
                                     index=len(blocchi)-1, format_func=etichette.__getitem__)
     battiti_seconda = st.radio("Battiti", ("Tutti", "Terzo"), horizontal=True)
     movimento = st.radio("Movimento", ("Insieme alla prima", "Tiene la nota", "Contrappunto"))
     ottava_seconda = ottave[st.radio("Ottava seconda voce", tuple(ottave), horizontal=True)]
 if st.button("Genera audio", type="primary", disabled=not blocchi):
-    durata, lettori = genera_audio(radice, blocchi, (numero_voci, ingresso_prima, ottava_prima, ingresso_seconda, battiti_seconda, movimento, ottava_seconda))
+    opzioni_voci = (numero_voci, ingresso_prima, ottava_prima, ingresso_seconda,
+                    battiti_seconda, movimento, ottava_seconda)
+    strumenti_tracce = (strumento_accompagnamento, strumento_prima, strumento_seconda)
+    durata, lettori = genera_audio(radice, blocchi, opzioni_voci, strumenti_tracce)
     st.write(f"{nomi[radice]} \u00b7 {durata} secondi")
     if 4 in blocchi:
         st.write(" \u2192 ".join(nomi[(radice + grado) % 12] + (" minore" if terza == 3 else "")
