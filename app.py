@@ -1,3 +1,6 @@
+import ctypes as ct
+from threading import Lock
+
 import io
 import wave
 import numpy as np
@@ -13,42 +16,91 @@ battito = round(fs * 1.0)  # Ogni battito dura esattamente 1.0 secondo
 giro = [(0, 4, (4, 4, 7)), (7, 4, (2, 7, 2)),
         (9, 3, (0, 4, 0)), (5, 4, (9, 5, 0))]
 
+PROGRAMMI = {"Pianoforte": 0, "Chitarra": 24, "Sax": 65}
+
+
+class BancoCampioni:
+    def __init__(self):
+        self.lib = ct.CDLL("libfluidsynth.so.3")
+        puntatore, intero = ct.c_void_p, ct.c_int
+        firme = {
+            "new_fluid_settings": (puntatore, []),
+            "delete_fluid_settings": (None, [puntatore]),
+            "fluid_settings_setnum": (intero, [puntatore, ct.c_char_p, ct.c_double]),
+            "fluid_settings_setint": (intero, [puntatore, ct.c_char_p, intero]),
+            "new_fluid_synth": (puntatore, [puntatore]),
+            "delete_fluid_synth": (None, [puntatore]),
+            "fluid_synth_sfload": (intero, [puntatore, ct.c_char_p, intero]),
+            "fluid_synth_program_select": (intero, [puntatore, intero, intero, intero, intero]),
+            "fluid_synth_all_sounds_off": (intero, [puntatore, intero]),
+            "fluid_synth_noteon": (intero, [puntatore, intero, intero, intero]),
+            "fluid_synth_write_float": (intero, [puntatore, intero, puntatore, intero, intero,
+                                                 puntatore, intero, intero]),
+        }
+        for nome, (risultato, argomenti) in firme.items():
+            funzione = getattr(self.lib, nome)
+            funzione.restype = risultato
+            funzione.argtypes = argomenti
+
+        self.lock = Lock()
+        self.settings = self.lib.new_fluid_settings()
+        self.lib.fluid_settings_setnum(self.settings, b"synth.sample-rate", fs)
+        self.lib.fluid_settings_setint(self.settings, b"synth.reverb.active", 0)
+        self.lib.fluid_settings_setint(self.settings, b"synth.chorus.active", 0)
+        self.synth = self.lib.new_fluid_synth(self.settings)
+        self.banco = self.lib.fluid_synth_sfload(
+            self.synth, b"/usr/share/sounds/sf2/FluidR3_GM.sf2", 0)
+        if self.banco < 0:
+            self.lib.delete_fluid_synth(self.synth)
+            self.lib.delete_fluid_settings(self.settings)
+            raise RuntimeError("Impossibile caricare il banco di campioni FluidR3.")
+
+    def nota(self, midi, durata, strumento):
+        campioni = durata * battito
+        lunghezza_buffer = (campioni + 63) // 64 * 64
+        stereo = np.zeros((lunghezza_buffer, 2), dtype=np.float32)
+        buffer = stereo.ctypes.data
+        with self.lock:
+            self.lib.fluid_synth_all_sounds_off(self.synth, 0)
+            self.lib.fluid_synth_program_select(self.synth, 0, self.banco, 0, PROGRAMMI[strumento])
+            self.lib.fluid_synth_noteon(self.synth, 0, midi, 88)
+            self.lib.fluid_synth_write_float(self.synth, lunghezza_buffer, buffer, 0, 2, buffer, 1, 2)
+        mono = stereo[:campioni].mean(axis=1)
+        picco = np.max(np.abs(mono))
+        if picco > 0:
+            mono /= picco
+        rilascio = round(.055 * fs)
+        mono[-rilascio:] *= np.linspace(1, 0, rilascio)
+        return mono
+
+
+@st.cache_resource
+def banco_campioni():
+    return BancoCampioni()
+
+
+@st.cache_data(max_entries=256, show_spinner=False)
+def campiona_nota(midi, durata, strumento):
+    return banco_campioni().nota(midi, durata, strumento)
+
+
 def aggiungi(traccia, n, inizio, durata, volume, strumento, ottava=0):
-    hz = 440 * 2 ** ((60 + n % 12 + ottava - 69) / 12)
-    t = np.arange(durata * battito) / fs
-    fase = 2 * np.pi * hz * t
-    residuo = t[-1] - t
-
-    if strumento == "Pianoforte":
-        onda = (np.sin(fase) + .23 * np.sin(fase * 1.002)
-                + .34 * np.sin(2.003 * fase) * np.exp(-2.8 * t)
-                + .17 * np.sin(3.009 * fase) * np.exp(-5 * t))
-        inviluppo = np.clip(t / .008, 0, 1) * np.exp(-1.25 * t)
-    elif strumento == "Chitarra":
-        onda = (np.sin(fase) + .52 * np.sin(2 * fase) * np.exp(-2.2 * t)
-                + .24 * np.sin(3 * fase) * np.exp(-4 * t)
-                + .18 * np.sin(5 * fase) * np.exp(-8 * t))
-        inviluppo = np.clip(t / .004, 0, 1) * np.exp(-2.15 * t)
-    else:
-        fase += .43 * np.sin(2 * np.pi * 5.2 * t) * np.clip((t - .12) / .3, 0, 1)
-        onda = (np.sin(fase) + .57 * np.sin(2 * fase) + .29 * np.sin(3 * fase)
-                + .16 * np.sin(4 * fase) + .10 * np.sin(5 * fase)) / 1.45
-        inviluppo = np.clip(t / .065, 0, 1) * (.88 + .12 * np.sin(2 * np.pi * 2 * t))
-
-    inviluppo *= np.clip(residuo / .12, 0, 1)
+    campione = campiona_nota(60 + n % 12 + ottava, durata, strumento)
     offset = inizio * battito
-    traccia[offset:offset + len(t)] += volume * inviluppo * onda
+    traccia[offset:offset + len(campione)] += volume * campione
 
 
 def accordo(traccia, radice, terza, inizio, strumento, durata=3):
-    for intervallo in (0, terza, 7):
-        aggiungi(traccia, radice + intervallo, inizio, durata, .16, strumento)
+    for battito_accordo in range(durata):
+        for intervallo in (0, terza, 7):
+            aggiungi(traccia, radice + intervallo, inizio + battito_accordo, 1, .16, strumento)
+
 
 def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melodia, opzioni, strumenti_voci, battiti_blocco=3):
-    numero_voci, ingresso_prima, ottava_prima, ingresso_seconda, battiti_seconda, movimento, ottava_seconda = opzioni
+    numero_voci, movimenti_prima, ottava_prima, movimenti_seconda, battiti_seconda, movimento, ottava_seconda = opzioni
     strumento_prima, strumento_seconda = strumenti_voci
     note_prima = [(radice + n) % 12 for n in melodia]
-    prima_attiva = numero_voci >= 1 and blocco >= ingresso_prima
+    prima_attiva = numero_voci >= 1 and blocco in movimenti_prima
     if prima_attiva:
         if battiti_blocco == 1:
             # Nel giro di accordi, la melodia ha 1 sola nota per accordo (anzich\u00e9 3)
@@ -57,7 +109,7 @@ def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melod
             for posizione, n in enumerate(note_prima):
                 aggiungi(prima_voce, n, inizio + posizione, 1, .36, strumento_prima, ottava=ottava_prima)
 
-    if numero_voci != 2 or blocco < ingresso_seconda:
+    if numero_voci != 2 or blocco not in movimenti_seconda:
         return
     note_accordo = [(radice + n) % 12 for n in (0, terza, 7)]
     posizioni = range(battiti_blocco) if battiti_seconda == 'Tutti' else (battiti_blocco - 1,)
@@ -173,27 +225,34 @@ radice = st.radio("Nota di partenza", (0, 2, 4, 5, 7, 9, 11),
                   format_func=nomi.__getitem__, horizontal=True)
 blocchi = [i for i, titolo in enumerate(etichette) if st.checkbox(titolo, value=True)]
 
+def scegli_movimenti(voce, blocchi):
+    with st.expander(f"Movimenti della {voce} voce", expanded=True):
+        return tuple(
+            i for i, titolo in enumerate(etichette)
+            if st.checkbox(titolo, value=i == 4, key=f"{voce}-{i}", disabled=i not in blocchi)
+            and i in blocchi
+        )
+
+
 st.subheader("Melodia")
 numero_voci = st.radio("Voci", (0, 1, 2), index=1, horizontal=True)
 ottave = {"Superiore": 12, "Centrale": 0, "Inferiore": -12}
-ingresso_prima = ingresso_seconda = 0
+movimenti_prima = movimenti_seconda = ()
 ottava_prima, ottava_seconda = 0, 12
 battiti_seconda, movimento = "Tutti", "Insieme alla prima"
 strumento_prima, strumento_seconda = strumenti[1:]
 if blocchi and numero_voci:
     strumento_prima = st.selectbox("Strumento prima voce", strumenti, index=1)
-    ingresso_prima = st.selectbox("Entra da (prima voce)", blocchi,
-                                  index=len(blocchi)-1, format_func=etichette.__getitem__)
+    movimenti_prima = scegli_movimenti("prima", blocchi)
     ottava_prima = ottave[st.radio("Ottava prima voce", tuple(ottave), index=1, horizontal=True)]
 if blocchi and numero_voci == 2:
     strumento_seconda = st.selectbox("Strumento seconda voce", strumenti, index=2)
-    ingresso_seconda = st.selectbox("Entra da (seconda voce)", blocchi,
-                                    index=len(blocchi)-1, format_func=etichette.__getitem__)
+    movimenti_seconda = scegli_movimenti("seconda", blocchi)
     battiti_seconda = st.radio("Battiti", ("Tutti", "Terzo"), horizontal=True)
     movimento = st.radio("Movimento", ("Insieme alla prima", "Tiene la nota", "Contrappunto"))
     ottava_seconda = ottave[st.radio("Ottava seconda voce", tuple(ottave), horizontal=True)]
 if st.button("Genera audio", type="primary", disabled=not blocchi):
-    opzioni_voci = (numero_voci, ingresso_prima, ottava_prima, ingresso_seconda,
+    opzioni_voci = (numero_voci, movimenti_prima, ottava_prima, movimenti_seconda,
                     battiti_seconda, movimento, ottava_seconda)
     strumenti_tracce = (strumento_accompagnamento, strumento_prima, strumento_seconda)
     durata, lettori = genera_audio(radice, blocchi, opzioni_voci, strumenti_tracce)
