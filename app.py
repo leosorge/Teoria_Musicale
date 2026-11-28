@@ -13,8 +13,16 @@ etichette = ['Accordo maggiore (3s)', 'Arpeggio maggiore (3x1s)', 'Accordo minor
 
 fs = 22050
 battito = round(fs * 1.0)  # Ogni battito dura esattamente 1.0 secondo
-giro = [(0, 4, (4, 4, 7)), (7, 4, (2, 7, 2)),
-        (9, 3, (0, 4, 0)), (5, 4, (9, 5, 0))]
+GIRO_CLASSICO = [(0, 4, (4, 4, 7)), (7, 4, (2, 7, 2)),
+                 (9, 3, (0, 4, 0)), (5, 4, (9, 5, 0))]
+GIRI = {
+    "Classico": GIRO_CLASSICO,
+    "Allegro": ((0, 4), (5, 4), (7, 4), (0, 4)),
+    "Malinconico": ((0, 3), (8, 4), (3, 4), (10, 4)),
+    "Thriller": ((0, 3), (1, 4), (0, 3), (0, 3)),
+    "Tragico": ((0, 3), (10, 4), (8, 4), (7, 4)),
+    "Kiss": ((0, 4), (4, 3), (9, 3), (5, 4)),
+}
 
 PROGRAMMI = {"Pianoforte": 0, "Chitarra": 24, "Sax": 65}
 
@@ -157,7 +165,7 @@ def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melod
             aggiungi(seconda_voce, alternativa, inizio + posizione, 1,
                      .34, strumento_seconda, ottava=ottava_seconda)
 
-def genera_audio(radice, blocchi, opzioni, strumenti_tracce):
+def genera_audio(radice, blocchi, opzioni, strumenti_tracce, preset):
     numero_voci = opzioni[0]
     strumento_accompagnamento, *strumenti_voci = strumenti_tracce
     # Calcolo dei secondi totali della traccia audio
@@ -172,10 +180,17 @@ def genera_audio(radice, blocchi, opzioni, strumenti_tracce):
     for i in blocchi:
 
         if i == 4:
-            for grado, terza, melodia in giro:
+            for posizione, accordo_giro in enumerate(GIRI[preset]):
+                grado, terza = accordo_giro[:2]
+                melodia = accordo_giro[2] if preset == "Classico" else (grado + terza,)
                 radice_accordo = radice + grado
                 # Ogni accordo nel giro dura esattamente 1 secondo (1 battito)
-                accordo(traccia, radice_accordo, terza, inizio, strumento_accompagnamento, durata=1)
+                if preset == "Thriller" and posizione == 2:
+                    for intervallo in (0, terza, 7):
+                        aggiungi(traccia, radice_accordo + intervallo, inizio, 2, .16,
+                                 strumento_accompagnamento)
+                elif preset != "Thriller" or posizione != 3:
+                    accordo(traccia, radice_accordo, terza, inizio, strumento_accompagnamento, durata=1)
                 aggiungi_voci(prima_voce, seconda_voce, i, inizio, radice_accordo,
                               terza, [(n - grado) % 12 for n in melodia], opzioni, strumenti_voci, battiti_blocco=1)
                 inizio += 1
@@ -234,6 +249,8 @@ def scegli_movimenti(voce, blocchi):
         )
 
 
+preset = st.selectbox("Giro di accordi", tuple(GIRI)) if 4 in blocchi else "Classico"
+
 st.subheader("Melodia")
 numero_voci = st.radio("Voci", (0, 1, 2), index=1, horizontal=True)
 ottave = {"Superiore": 12, "Centrale": 0, "Inferiore": -12}
@@ -255,11 +272,11 @@ if st.button("Genera audio", type="primary", disabled=not blocchi):
     opzioni_voci = (numero_voci, movimenti_prima, ottava_prima, movimenti_seconda,
                     battiti_seconda, movimento, ottava_seconda)
     strumenti_tracce = (strumento_accompagnamento, strumento_prima, strumento_seconda)
-    durata, lettori = genera_audio(radice, blocchi, opzioni_voci, strumenti_tracce)
+    durata, lettori = genera_audio(radice, blocchi, opzioni_voci, strumenti_tracce, preset)
     st.write(f"{nomi[radice]} \u00b7 {durata} secondi")
     if 4 in blocchi:
         st.write(" \u2192 ".join(nomi[(radice + grado) % 12] + (" minore" if terza == 3 else "")
-                            for grado, terza, _ in giro))
+                            for grado, terza, *_ in GIRI[preset]))
     from base64 import b64encode
     from html import escape
     import streamlit.components.v1 as components
