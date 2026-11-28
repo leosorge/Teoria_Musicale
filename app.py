@@ -99,9 +99,8 @@ def aggiungi(traccia, n, inizio, durata, volume, strumento, ottava=0):
 
 
 def accordo(traccia, radice, terza, inizio, strumento, durata=3):
-    for battito_accordo in range(durata):
-        for intervallo in (0, terza, 7):
-            aggiungi(traccia, radice + intervallo, inizio + battito_accordo, 1, .16, strumento)
+    for intervallo in (0, terza, 7):
+        aggiungi(traccia, radice + intervallo, inizio, durata, .16, strumento)
 
 
 def aggiungi_voci(prima_voce, seconda_voce, blocco, inizio, radice, terza, melodia, opzioni, strumenti_voci, battiti_blocco=3):
